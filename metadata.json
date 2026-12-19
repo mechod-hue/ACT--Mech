@@ -1,0 +1,6 @@
+{
+  "name": "ACT – Mechanical Engineering LMS Portal",
+  "description": "Centralized Student Information System and Learning Management Portal for the Department of Mechanical Engineering, Agni College of Technology, Chennai.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
