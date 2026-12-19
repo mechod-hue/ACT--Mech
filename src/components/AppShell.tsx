@@ -108,6 +108,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     logout,
     db,
     toast,
+    storageMode,
+    cloudLoading,
   } = usePortal();
   const [mobileOpen, setMobileOpen] = useState(false);
 
@@ -287,7 +289,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               <Database className="w-3.5 h-3.5 text-[#8C6A1D]" />
               <span className="font-medium text-[#8C6A1D]">{db.meta.datasetLabel}</span>
               <span aria-hidden="true">·</span>
-              <span>Local Storage</span>
+              <span>{cloudLoading ? 'Syncing...' : storageMode === 'firebase' ? 'Cloud Firestore' : 'Local Preview'}</span>
             </div>
           </div>
         </header>
@@ -299,7 +301,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
         <footer className="px-6 py-3 border-t border-[#E2E6ED] bg-white text-[11px] text-slate-500 flex flex-wrap items-center justify-between gap-2 no-print">
           <span>{INSTITUTION.name} · {INSTITUTION.department} · Chennai</span>
-          <span>Dataset: {db.meta.datasetLabel} · Stored locally in browser</span>
+          <span>
+            Dataset: {db.meta.datasetLabel} · {storageMode === 'firebase' ? 'Synced with Cloud Firestore' : 'Stored locally in browser'}
+          </span>
         </footer>
       </div>
 

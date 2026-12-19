@@ -12,11 +12,17 @@ export function loadDatabase(): PortalDatabase {
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(demo));
       return demo;
     }
-    const parsed = JSON.parse(raw) as PortalDatabase;
+    const normalizedRaw = raw
+      .replaceAll('Dr. R. Prabakaran', 'Dr. V.Prabakaran')
+      .replaceAll('hod.mech@actdemo.edu.in', 'mechod@act.edu.in');
+    const parsed = JSON.parse(normalizedRaw) as PortalDatabase;
     if (!parsed || !Array.isArray(parsed.students) || !Array.isArray(parsed.users)) {
       const demo = createDemoDatabase();
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(demo));
       return demo;
+    }
+    if (normalizedRaw !== raw) {
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(parsed));
     }
     return parsed;
   } catch {

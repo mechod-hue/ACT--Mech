@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import { onAuthStateChanged, signInWithPopup, signOut } from 'firebase/auth';
 import {
   AcademicMarkRecord,
   AcademicYearConfig,
@@ -30,11 +31,27 @@ import {
   saveDatabase,
   saveSessionUserId,
 } from '../utils/storage';
+import { createDemoDatabase } from '../data/demoData';
 import { canAccessModule, ROLE_META } from '../utils/permissions';
+import { auth, googleProvider } from '../firebase/config';
+import {
+  deleteFirestoreDoc,
+  ensureFirebaseUserProfile,
+  loadPortalFromFirestore,
+  seedDemoDatabaseToFirestore,
+  writeFirestoreAuditLog,
+  writeFirestoreDoc,
+} from '../firebase/firestoreService';
+
+export type StorageMode = 'firebase' | 'local';
 
 interface PortalContextValue {
   db: PortalDatabase;
   currentUser: PortalUser | null;
+  authReady: boolean;
+  cloudLoading: boolean;
+  cloudSeededDemo: boolean;
+  storageMode: StorageMode;
   activeModule: ModuleId;
   setActiveModule: (m: ModuleId) => void;
   globalSearch: string;
@@ -47,11 +64,16 @@ interface PortalContextValue {
   showToast: (message: string, type?: 'success' | 'error' | 'info') => void;
 
   // Auth
+  loginWithGoogle: () => Promise<{ ok: boolean; error?: string }>;
   loginWithCredentials: (identifier: string, password: string) => { ok: boolean; error?: string };
   loginAsDemoRole: (role: UserRole) => void;
-  logout: () => void;
+  logout: () => Promise<void>;
 
-  // Derived scoped data (students see only themselves, others see filtered)
+  // Cloud actions
+  refreshFromCloud: () => Promise<void>;
+  seedDemoToCloud: () => Promise<void>;
+
+  // Derived scoped data
   visibleStudents: StudentRecord[];
   filteredStudents: StudentRecord[];
 
@@ -95,30 +117,114 @@ const DEFAULT_FILTERS: GlobalFilters = {
 
 export function PortalProvider({ children }: { children: React.ReactNode }) {
   const [db, setDb] = useState<PortalDatabase>(() => loadDatabase());
-  const [sessionUserId, setSessionUserId] = useState<string | null>(() => loadSessionUserId());
+  const [localSessionUserId, setLocalSessionUserId] = useState<string | null>(() => loadSessionUserId());
+  const [firebaseUser, setFirebaseUser] = useState<PortalUser | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [cloudLoading, setCloudLoading] = useState(false);
+  const [cloudSeededDemo, setCloudSeededDemo] = useState(false);
   const [activeModule, setActiveModuleState] = useState<ModuleId>('dashboard');
   const [globalSearch, setGlobalSearch] = useState('');
   const [filters, setFilters] = useState<GlobalFilters>(DEFAULT_FILTERS);
   const [selectedStudentReg, setSelectedStudentReg] = useState<string | null>(null);
   const [toast, setToast] = useState<PortalContextValue['toast']>(null);
 
-  const currentUser = useMemo(
-    () => db.users.find((u) => u.id === sessionUserId && u.active) || null,
-    [db.users, sessionUserId]
-  );
+  const storageMode: StorageMode = firebaseUser ? 'firebase' : 'local';
 
-  useEffect(() => {
-    saveDatabase(db);
-  }, [db]);
-
-  useEffect(() => {
-    if (!toast) return;
-    const t = window.setTimeout(() => setToast(null), 3200);
-    return () => window.clearTimeout(t);
-  }, [toast]);
+  const currentUser = useMemo(() => {
+    if (firebaseUser) return firebaseUser;
+    return db.users.find((u) => u.id === localSessionUserId && u.active) || null;
+  }, [firebaseUser, db.users, localSessionUserId]);
 
   const showToast = (message: string, type: 'success' | 'error' | 'info' = 'success') => {
     setToast({ message, type });
+  };
+
+  // Persist local mode snapshots to localStorage
+  useEffect(() => {
+    if (storageMode === 'local') {
+      saveDatabase(db);
+    }
+  }, [db, storageMode]);
+
+  // Listen to Firebase Auth state changes
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, async (fbAuthUser) => {
+      if (!fbAuthUser) {
+        setFirebaseUser(null);
+        setAuthReady(true);
+        return;
+      }
+      setCloudLoading(true);
+      try {
+        const profile = await ensureFirebaseUserProfile({
+          uid: fbAuthUser.uid,
+          email: fbAuthUser.email || '',
+          displayName: fbAuthUser.displayName || '',
+          photoURL: fbAuthUser.photoURL || undefined,
+          emailVerified: fbAuthUser.emailVerified,
+        });
+        setFirebaseUser(profile);
+        setLocalSessionUserId(null);
+        saveSessionUserId(null);
+        setActiveModuleState(ROLE_META[profile.role].defaultModule);
+
+        const loaded = await loadPortalFromFirestore(profile);
+        setCloudSeededDemo(loaded.seededDemo);
+        setDb((prev) => ({
+          meta: {
+            version: '1.0.0',
+            datasetLabel: loaded.seededDemo ? 'DEMO DATA' : 'INSTITUTIONAL',
+            lastUpdated: new Date().toISOString(),
+          },
+          users: loaded.db.users ?? [profile],
+          academicYears: loaded.db.academicYears ?? [],
+          batches: loaded.db.batches ?? [],
+          faculty: loaded.db.faculty ?? [],
+          students: loaded.db.students ?? [],
+          courses: loaded.db.courses ?? [],
+          attendanceSessions: loaded.db.attendanceSessions ?? [],
+          marks: loaded.db.marks ?? [],
+          mentoring: loaded.db.mentoring ?? [],
+          nbaAttainment: loaded.db.nbaAttainment ?? [],
+          placements: loaded.db.placements ?? [],
+          internships: loaded.db.internships ?? [],
+          projects: loaded.db.projects ?? [],
+          achievements: loaded.db.achievements ?? [],
+          documents: loaded.db.documents ?? [],
+          circulars: loaded.db.circulars ?? [],
+          auditLogs: loaded.db.auditLogs ?? prev.auditLogs.slice(0, 0),
+        }));
+      } catch (err) {
+        console.error('Firebase initialization failed:', err);
+        showToast('Signed in, but could not load Firestore data.', 'error');
+      } finally {
+        setCloudLoading(false);
+        setAuthReady(true);
+      }
+    });
+    return unsub;
+  }, []);
+
+  useEffect(() => {
+    if (!toast) return;
+    const t = window.setTimeout(() => setToast(null), 3500);
+    return () => window.clearTimeout(t);
+  }, [toast]);
+
+  const syncWrite = (col: string, id: string, data: Record<string, unknown>) => {
+    if (storageMode !== 'firebase') return;
+    void writeFirestoreDoc(col, id, data).catch((err) => {
+      showToast('Cloud save failed. Check your role permissions.', 'error');
+      console.error(err);
+    });
+  };
+
+  const syncDelete = (col: string, id: string) => {
+    if (storageMode !== 'firebase') return;
+    void deleteFirestoreDoc(col, id).catch((err) => {
+      showToast('Cloud delete failed. Check your permissions.', 'error');
+      console.error(err);
+    });
   };
 
   const setActiveModule = (m: ModuleId) => {
@@ -143,60 +249,143 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       action,
       details
     );
+    if (storageMode === 'firebase' && firebaseUser) {
+      void writeFirestoreAuditLog({
+        id: entry.id,
+        userId: firebaseUser.id,
+        userName: entry.userName,
+        userRole: entry.userRole,
+        module,
+        action,
+        details,
+      });
+    }
     return [entry, ...prev.auditLogs].slice(0, 200);
   };
 
+  const loginWithGoogle = async () => {
+    try {
+      await signInWithPopup(auth, googleProvider);
+      showToast('Signed in with Google · Connected to Cloud Firestore');
+      return { ok: true };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Google sign-in was cancelled.';
+      return { ok: false, error: msg };
+    }
+  };
+
   const loginWithCredentials = (identifier: string, password: string) => {
+    const localDb = loadDatabase();
     const norm = identifier.trim().toLowerCase();
-    const user = db.users.find(
-      (u) =>
-        u.active &&
-        (u.username.toLowerCase() === norm || u.email.toLowerCase() === norm)
+    const user = localDb.users.find(
+      (u) => u.active && (u.username.toLowerCase() === norm || u.email.toLowerCase() === norm)
     );
-    if (!user) return { ok: false, error: 'Account not found. Check your username or email.' };
+    if (!user) return { ok: false, error: 'Account not found. Use Google Sign-In or a Demo account.' };
     if (user.passwordHash !== password) return { ok: false, error: 'Incorrect password.' };
 
-    const updatedUsers = db.users.map((u) =>
-      u.id === user.id ? { ...u, lastLogin: new Date().toISOString() } : u
-    );
-    setDb((prev) => ({
-      ...prev,
-      users: updatedUsers,
+    setFirebaseUser(null);
+    setDb({
+      ...localDb,
       auditLogs: [
-        createAuditEntry(user.name, user.role, 'Auth', 'Sign In', `Authenticated as ${user.role}`),
-        ...prev.auditLogs,
+        createAuditEntry(user.name, user.role, 'Auth', 'Local Sign In', `Signed in locally as ${user.role}`),
+        ...localDb.auditLogs,
       ].slice(0, 200),
-    }));
-    setSessionUserId(user.id);
+    });
+    setLocalSessionUserId(user.id);
     saveSessionUserId(user.id);
     setActiveModuleState(ROLE_META[user.role].defaultModule);
     setFilters(DEFAULT_FILTERS);
-    showToast(`Welcome back, ${user.name}`);
+    showToast(`Welcome back, ${user.name} (Local Preview)`);
     return { ok: true };
   };
 
   const loginAsDemoRole = (role: UserRole) => {
-    const user = db.users.find((u) => u.role === role && u.active);
+    const localDb = loadDatabase();
+    const user = localDb.users.find((u) => u.role === role && u.active);
     if (!user) return;
-    setSessionUserId(user.id);
+    setFirebaseUser(null);
+    setDb({
+      ...localDb,
+      auditLogs: [
+        createAuditEntry(user.name, user.role, 'Auth', 'Demo Sign In', `Switched to ${ROLE_META[role].shortLabel} preview`),
+        ...localDb.auditLogs,
+      ].slice(0, 200),
+    });
+    setLocalSessionUserId(user.id);
     saveSessionUserId(user.id);
     setActiveModuleState(ROLE_META[role].defaultModule);
     setFilters(DEFAULT_FILTERS);
-    setDb((prev) => ({
-      ...prev,
-      auditLogs: [
-        createAuditEntry(user.name, user.role, 'Auth', 'Demo Sign In', `Switched to ${ROLE_META[role].shortLabel} session`),
-        ...prev.auditLogs,
-      ].slice(0, 200),
-    }));
-    showToast(`Signed in as ${ROLE_META[role].label} (DEMO)`);
+    showToast(`Signed in as ${ROLE_META[role].label} (Local DEMO DATA)`);
   };
 
-  const logout = () => {
-    setSessionUserId(null);
+  const logout = async () => {
+    if (firebaseUser) {
+      await signOut(auth);
+      setFirebaseUser(null);
+    }
+    setLocalSessionUserId(null);
     saveSessionUserId(null);
+    setDb(loadDatabase());
     setSelectedStudentReg(null);
     setGlobalSearch('');
+  };
+
+  const refreshFromCloud = async () => {
+    if (!firebaseUser) return;
+    setCloudLoading(true);
+    try {
+      const loaded = await loadPortalFromFirestore(firebaseUser);
+      setCloudSeededDemo(loaded.seededDemo);
+      setDb((prev) => ({
+        ...prev,
+        meta: {
+          version: '1.0.0',
+          datasetLabel: loaded.seededDemo ? 'DEMO DATA' : 'INSTITUTIONAL',
+          lastUpdated: new Date().toISOString(),
+        },
+        users: loaded.db.users ?? prev.users,
+        academicYears: loaded.db.academicYears ?? prev.academicYears,
+        batches: loaded.db.batches ?? prev.batches,
+        faculty: loaded.db.faculty ?? prev.faculty,
+        students: loaded.db.students ?? prev.students,
+        courses: loaded.db.courses ?? prev.courses,
+        attendanceSessions: loaded.db.attendanceSessions ?? prev.attendanceSessions,
+        marks: loaded.db.marks ?? prev.marks,
+        mentoring: loaded.db.mentoring ?? prev.mentoring,
+        nbaAttainment: loaded.db.nbaAttainment ?? prev.nbaAttainment,
+        placements: loaded.db.placements ?? prev.placements,
+        internships: loaded.db.internships ?? prev.internships,
+        projects: loaded.db.projects ?? prev.projects,
+        achievements: loaded.db.achievements ?? prev.achievements,
+        documents: loaded.db.documents ?? prev.documents,
+        circulars: loaded.db.circulars ?? prev.circulars,
+        auditLogs: loaded.db.auditLogs ?? prev.auditLogs,
+      }));
+      showToast('Synced latest records from Cloud Firestore');
+    } catch {
+      showToast('Failed to refresh from Cloud Firestore.', 'error');
+    } finally {
+      setCloudLoading(false);
+    }
+  };
+
+  const seedDemoToCloud = async () => {
+    if (!firebaseUser || firebaseUser.role !== 'HOD') {
+      showToast('Only HOD can seed demo records to Cloud Firestore.', 'error');
+      return;
+    }
+    setCloudLoading(true);
+    try {
+      const demo = createDemoDatabase();
+      await seedDemoDatabaseToFirestore(demo);
+      await refreshFromCloud();
+      showToast('Seeded DEMO DATA to Cloud Firestore');
+    } catch (err) {
+      showToast('Failed to seed Cloud Firestore.', 'error');
+      console.error(err);
+    } finally {
+      setCloudLoading(false);
+    }
   };
 
   const visibleStudents = useMemo(() => {
@@ -228,13 +417,12 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
 
   const upsertStudent = (student: StudentRecord, isNew: boolean) => {
     const now = new Date().toISOString();
+    const record = { ...student, createdAt: isNew ? now : student.createdAt, updatedAt: now };
     setDb((prev) => {
       const exists = prev.students.some((s) => s.registerNumber === student.registerNumber);
       const nextStudents = exists
-        ? prev.students.map((s) =>
-            s.registerNumber === student.registerNumber ? { ...student, updatedAt: now } : s
-          )
-        : [{ ...student, createdAt: now, updatedAt: now }, ...prev.students];
+        ? prev.students.map((s) => (s.registerNumber === student.registerNumber ? record : s))
+        : [record, ...prev.students];
       return {
         ...prev,
         meta: { ...prev.meta, lastUpdated: now },
@@ -242,6 +430,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
         auditLogs: withAudit(prev, 'Students', isNew ? 'Added Student' : 'Updated Student', `${student.registerNumber} — ${student.name}`),
       };
     });
+    syncWrite('students', record.registerNumber, { ...record });
     showToast(isNew ? `Added student ${student.name}` : `Updated profile for ${student.name}`);
   };
 
@@ -254,10 +443,14 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       for (const st of incoming) {
         if (map.has(st.registerNumber)) {
           updated++;
-          map.set(st.registerNumber, { ...map.get(st.registerNumber)!, ...st, updatedAt: now });
+          const merged = { ...map.get(st.registerNumber)!, ...st, updatedAt: now };
+          map.set(st.registerNumber, merged);
+          syncWrite('students', merged.registerNumber, { ...merged });
         } else {
           added++;
-          map.set(st.registerNumber, { ...st, createdAt: now, updatedAt: now });
+          const fresh = { ...st, createdAt: now, updatedAt: now };
+          map.set(st.registerNumber, fresh);
+          syncWrite('students', fresh.registerNumber, { ...fresh });
         }
       }
       return {
@@ -277,6 +470,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       students: prev.students.filter((s) => s.registerNumber !== registerNumber),
       auditLogs: withAudit(prev, 'Students', 'Deleted Student', `Removed register number ${registerNumber}`),
     }));
+    syncDelete('students', registerNumber);
     if (selectedStudentReg === registerNumber) setSelectedStudentReg(null);
     showToast(`Removed student ${registerNumber}`, 'info');
   };
@@ -290,17 +484,17 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       ],
       auditLogs: withAudit(prev, 'Batches', 'Added Academic Year', `Created academic year ${ay.label}`),
     }));
+    syncWrite('academicYears', ay.id, { ...ay });
     showToast(`Academic year ${ay.label} created`);
   };
 
   const upsertBatch = (batch: BatchConfig, isNew: boolean) => {
     setDb((prev) => ({
       ...prev,
-      batches: isNew
-        ? [batch, ...prev.batches]
-        : prev.batches.map((b) => (b.id === batch.id ? batch : b)),
+      batches: isNew ? [batch, ...prev.batches] : prev.batches.map((b) => (b.id === batch.id ? batch : b)),
       auditLogs: withAudit(prev, 'Batches', isNew ? 'Created Batch' : 'Updated Batch', `${batch.label} (${batch.regulation})`),
     }));
+    syncWrite('batches', batch.id, { ...batch });
     showToast(isNew ? `Batch ${batch.label} added` : `Batch ${batch.label} updated`);
   };
 
@@ -310,14 +504,20 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       if (!target || target.currentSemester >= 8) return prev;
       const nextSem = (target.currentSemester + 1) as BatchConfig['currentSemester'];
       const nextYear = Math.ceil(nextSem / 2) as BatchConfig['yearOfStudy'];
+      const updatedBatch = { ...target, currentSemester: nextSem, yearOfStudy: nextYear };
+      syncWrite('batches', updatedBatch.id, { ...updatedBatch });
+      const updatedStudents = prev.students.map((s) => {
+        if (s.batchId === batchId) {
+          const ns = { ...s, semester: nextSem, yearOfStudy: nextYear, updatedAt: new Date().toISOString() };
+          syncWrite('students', ns.registerNumber, { ...ns });
+          return ns;
+        }
+        return s;
+      });
       return {
         ...prev,
-        batches: prev.batches.map((b) =>
-          b.id === batchId ? { ...b, currentSemester: nextSem, yearOfStudy: nextYear } : b
-        ),
-        students: prev.students.map((s) =>
-          s.batchId === batchId ? { ...s, semester: nextSem, yearOfStudy: nextYear, updatedAt: new Date().toISOString() } : s
-        ),
+        batches: prev.batches.map((b) => (b.id === batchId ? updatedBatch : b)),
+        students: updatedStudents,
         auditLogs: withAudit(prev, 'Batches', 'Semester Promotion', `Promoted batch ${target.label} to Semester ${nextSem} (Year ${nextYear})`),
       };
     });
@@ -326,13 +526,13 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
 
   const upsertFaculty = (member: FacultyMember, isNew: boolean) => {
     const now = new Date().toISOString();
+    const record = { ...member, createdAt: isNew ? now : member.createdAt, updatedAt: now };
     setDb((prev) => ({
       ...prev,
-      faculty: isNew
-        ? [{ ...member, createdAt: now, updatedAt: now }, ...prev.faculty]
-        : prev.faculty.map((f) => (f.id === member.id ? { ...member, updatedAt: now } : f)),
+      faculty: isNew ? [record, ...prev.faculty] : prev.faculty.map((f) => (f.id === member.id ? record : f)),
       auditLogs: withAudit(prev, 'Faculty', isNew ? 'Added Faculty' : 'Updated Faculty', `${member.name} (${member.designation})`),
     }));
+    syncWrite('faculty', record.id, { ...record });
     showToast(isNew ? `Added ${member.name}` : `Updated ${member.name}`);
   };
 
@@ -342,6 +542,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       faculty: prev.faculty.filter((f) => f.id !== id),
       auditLogs: withAudit(prev, 'Faculty', 'Deleted Faculty', `Removed faculty ID ${id}`),
     }));
+    syncDelete('faculty', id);
     showToast('Faculty record removed', 'info');
   };
 
@@ -365,24 +566,17 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
         ? {
             ...session,
             auditTrail: [
-              {
-                modifiedBy: currentUser?.name || 'Faculty',
-                modifiedAt: now,
-                note: editNote || 'Updated attendance marks',
-              },
+              { modifiedBy: currentUser?.name || 'Faculty', modifiedAt: now, note: editNote || 'Updated attendance marks' },
               ...existing.auditTrail,
             ],
           }
         : {
             ...session,
             auditTrail: [
-              {
-                modifiedBy: currentUser?.name || 'Faculty',
-                modifiedAt: now,
-                note: editNote || 'Initial attendance entry',
-              },
+              { modifiedBy: currentUser?.name || 'Faculty', modifiedAt: now, note: editNote || 'Initial attendance entry' },
             ],
           };
+      syncWrite('attendanceSessions', nextSession.id, { ...nextSession });
       return {
         ...prev,
         attendanceSessions: existing
@@ -403,6 +597,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
         auditLogs: withAudit(prev, 'Academics', exists ? 'Updated Marks' : 'Entered Marks', `${mark.registerNumber} · ${mark.courseCode}`),
       };
     });
+    syncWrite('marks', mark.id, { ...mark });
     showToast(`Saved academic marks for ${mark.registerNumber}`);
   };
 
@@ -412,28 +607,36 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       mentoring: [record, ...prev.mentoring],
       auditLogs: withAudit(prev, 'Mentoring', 'Logged Mentoring Session', `${record.registerNumber} (${record.meetingMonth})`),
     }));
+    syncWrite('mentoring', record.id, { ...record });
     showToast('Mentoring record saved securely');
   };
 
   const upsertCourse = (course: CourseSubject, isNew: boolean) => {
     setDb((prev) => ({
       ...prev,
-      courses: isNew
-        ? [course, ...prev.courses]
-        : prev.courses.map((c) => (c.code === course.code ? course : c)),
+      courses: isNew ? [course, ...prev.courses] : prev.courses.map((c) => (c.code === course.code ? course : c)),
       auditLogs: withAudit(prev, 'Courses', isNew ? 'Added Course' : 'Updated Course', `${course.code} — ${course.title}`),
     }));
+    syncWrite('courses', course.code, { ...course, id: course.code });
     showToast(`${course.code} saved`);
   };
 
   const addCourseMaterial = (courseCode: string, material: CourseMaterial) => {
-    setDb((prev) => ({
-      ...prev,
-      courses: prev.courses.map((c) =>
-        c.code === courseCode ? { ...c, materials: [material, ...c.materials] } : c
-      ),
-      auditLogs: withAudit(prev, 'Courses', 'Uploaded Material', `${courseCode}: ${material.title}`),
-    }));
+    setDb((prev) => {
+      const nextCourses = prev.courses.map((c) => {
+        if (c.code === courseCode) {
+          const updated = { ...c, materials: [material, ...c.materials] };
+          syncWrite('courses', updated.code, { ...updated, id: updated.code });
+          return updated;
+        }
+        return c;
+      });
+      return {
+        ...prev,
+        courses: nextCourses,
+        auditLogs: withAudit(prev, 'Courses', 'Uploaded Material', `${courseCode}: ${material.title}`),
+      };
+    });
     showToast(`Added "${material.title}" to ${courseCode}`);
   };
 
@@ -452,39 +655,40 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
         auditLogs: withAudit(prev, 'NBA Attainment', 'Updated CO-PO Attainment', `${record.courseCode} (${record.academicYear})`),
       };
     });
+    syncWrite('nbaAttainment', `${record.courseCode}_${record.academicYear}`, {
+      ...record,
+      id: `${record.courseCode}_${record.academicYear}`,
+    });
     showToast(`Saved NBA attainment for ${record.courseCode}`);
   };
 
   const upsertPlacement = (record: PlacementRecord, isNew: boolean) => {
     setDb((prev) => ({
       ...prev,
-      placements: isNew
-        ? [record, ...prev.placements]
-        : prev.placements.map((p) => (p.id === record.id ? record : p)),
+      placements: isNew ? [record, ...prev.placements] : prev.placements.map((p) => (p.id === record.id ? record : p)),
       auditLogs: withAudit(prev, 'Placements', isNew ? 'Added Placement Record' : 'Updated Placement', `${record.registerNumber} — ${record.companyName}`),
     }));
+    syncWrite('placements', record.id, { ...record });
     showToast(`Saved ${record.type} record for ${record.registerNumber}`);
   };
 
   const upsertInternship = (record: InternshipRecord, isNew: boolean) => {
     setDb((prev) => ({
       ...prev,
-      internships: isNew
-        ? [record, ...prev.internships]
-        : prev.internships.map((i) => (i.id === record.id ? record : i)),
+      internships: isNew ? [record, ...prev.internships] : prev.internships.map((i) => (i.id === record.id ? record : i)),
       auditLogs: withAudit(prev, 'Internships', isNew ? 'Added Internship' : 'Updated Internship', `${record.registerNumber} — ${record.companyName}`),
     }));
+    syncWrite('internships', record.id, { ...record });
     showToast(`Saved internship record for ${record.registerNumber}`);
   };
 
   const upsertProject = (record: ProjectRecord, isNew: boolean) => {
     setDb((prev) => ({
       ...prev,
-      projects: isNew
-        ? [record, ...prev.projects]
-        : prev.projects.map((p) => (p.id === record.id ? record : p)),
+      projects: isNew ? [record, ...prev.projects] : prev.projects.map((p) => (p.id === record.id ? record : p)),
       auditLogs: withAudit(prev, 'Projects', isNew ? 'Created Project' : 'Updated Project', record.title),
     }));
+    syncWrite('projects', record.id, { ...record });
     showToast(isNew ? 'Project added' : 'Project evaluation updated');
   };
 
@@ -494,16 +698,18 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       achievements: [record, ...prev.achievements],
       auditLogs: withAudit(prev, 'Achievements', 'Added Achievement', `${record.registerNumber}: ${record.title}`),
     }));
+    syncWrite('achievements', record.id, { ...record });
     showToast('Achievement recorded');
   };
 
-  const addDocumentMeta = (doc: StudentDocumentMeta) => {
+  const addDocumentMeta = (docMeta: StudentDocumentMeta) => {
     setDb((prev) => ({
       ...prev,
-      documents: [doc, ...prev.documents],
-      auditLogs: withAudit(prev, 'Documents', 'Uploaded Document', `${doc.registerNumber} — ${doc.type}`),
+      documents: [docMeta, ...prev.documents],
+      auditLogs: withAudit(prev, 'Documents', 'Uploaded Document', `${docMeta.registerNumber} — ${docMeta.type}`),
     }));
-    showToast(`Document "${doc.fileName}" added to repository`);
+    syncWrite('documents', docMeta.id, { ...docMeta });
+    showToast(`Document "${docMeta.fileName}" added to repository`);
   };
 
   const deleteDocumentMeta = (id: string) => {
@@ -512,6 +718,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       documents: prev.documents.filter((d) => d.id !== id),
       auditLogs: withAudit(prev, 'Documents', 'Removed Document', `Deleted document ${id}`),
     }));
+    syncDelete('documents', id);
     showToast('Document removed', 'info');
   };
 
@@ -521,6 +728,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       circulars: [circular, ...prev.circulars],
       auditLogs: withAudit(prev, 'Circulars', 'Published Notice', circular.title),
     }));
+    syncWrite('circulars', circular.id, { ...circular });
     showToast(`Published "${circular.title}"`);
   };
 
@@ -530,6 +738,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       circulars: prev.circulars.filter((c) => c.id !== id),
       auditLogs: withAudit(prev, 'Circulars', 'Deleted Notice', `Removed notice ${id}`),
     }));
+    syncDelete('circulars', id);
     showToast('Notice removed', 'info');
   };
 
@@ -540,7 +749,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
         return { ok: false, error: 'Invalid ACT LMS backup file structure.' };
       }
       setDb(parsed);
-      saveDatabase(parsed);
+      if (storageMode === 'local') saveDatabase(parsed);
       showToast('Database backup restored successfully');
       return { ok: true };
     } catch {
@@ -559,6 +768,10 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       value={{
         db,
         currentUser,
+        authReady,
+        cloudLoading,
+        cloudSeededDemo,
+        storageMode,
         activeModule,
         setActiveModule,
         globalSearch,
@@ -569,9 +782,12 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
         setSelectedStudentReg,
         toast,
         showToast,
+        loginWithGoogle,
         loginWithCredentials,
         loginAsDemoRole,
         logout,
+        refreshFromCloud,
+        seedDemoToCloud,
         visibleStudents,
         filteredStudents,
         upsertStudent,

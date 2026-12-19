@@ -17,11 +17,11 @@ export function createDemoDatabase(): PortalDatabase {
     {
       id: 'FAC-001',
       employeeCode: 'ACTME001',
-      name: 'Dr. R. Prabakaran',
+      name: 'Dr. V.Prabakaran',
       designation: 'Professor & Head of Department',
       qualification: 'M.E., Ph.D. (Thermal Engineering)',
       specialization: 'IC Engines, Alternative Fuels & CFD',
-      email: 'hod.mech@actdemo.edu.in',
+      email: 'mechod@act.edu.in',
       mobile: '9840100001',
       joiningDate: '2012-06-15',
       experienceYears: 19,
@@ -175,9 +175,9 @@ export function createDemoDatabase(): PortalDatabase {
     {
       id: 'USR-HOD',
       username: 'hod.mech',
-      email: 'hod.mech@actdemo.edu.in',
+      email: 'mechod@act.edu.in',
       passwordHash: 'act2026',
-      name: 'Dr. R. Prabakaran',
+      name: 'Dr. V.Prabakaran',
       role: 'HOD' as const,
       designation: 'Professor & HOD · Mechanical Engg.',
       avatarUrl: ASSETS.avatarHod,
@@ -814,8 +814,8 @@ export function createDemoDatabase(): PortalDatabase {
       psosMapped: ['PSO1', 'PSO3'],
       syllabusSummary: 'Conduction, Convection, Phase Change & Heat Exchangers, Radiation, Mass Transfer.',
       materials: [
-        { id: 'MAT-011', title: 'Heat Exchanger LMTD & ε-NTU Manual', type: 'Lecture Notes (PDF)' as const, unit: 'Unit III', fileName: 'ME3691_HeatExchangers.pdf', uploadedBy: 'Dr. R. Prabakaran', uploadedAt: '2026-09-18', urlOrRef: 'ACT-LMS://ME3691/hx' },
-        { id: 'MAT-012', title: 'HMT Complete Formula Sheet', type: 'Assignment' as const, unit: 'All Units', fileName: 'ME3691_Formulas.pdf', uploadedBy: 'Dr. R. Prabakaran', uploadedAt: '2026-10-05', urlOrRef: 'ACT-LMS://ME3691/formulas' },
+        { id: 'MAT-011', title: 'Heat Exchanger LMTD & ε-NTU Manual', type: 'Lecture Notes (PDF)' as const, unit: 'Unit III', fileName: 'ME3691_HeatExchangers.pdf', uploadedBy: 'Dr. V.Prabakaran', uploadedAt: '2026-09-18', urlOrRef: 'ACT-LMS://ME3691/hx' },
+        { id: 'MAT-012', title: 'HMT Complete Formula Sheet', type: 'Assignment' as const, unit: 'All Units', fileName: 'ME3691_Formulas.pdf', uploadedBy: 'Dr. V.Prabakaran', uploadedAt: '2026-10-05', urlOrRef: 'ACT-LMS://ME3691/formulas' },
       ],
     },
     {
@@ -1366,7 +1366,7 @@ export function createDemoDatabase(): PortalDatabase {
       audience: 'ALL' as const,
       priority: 'Important' as const,
       content: 'IAT-II for B.E. Mechanical Engineering (Semesters III, V, VII) will be conducted from 16 Nov to 21 Nov 2026. Question papers must be mapped to COs and submitted to the HOD office by 12 Nov.',
-      issuedBy: 'Dr. R. Prabakaran (HOD)',
+      issuedBy: 'Dr. V.Prabakaran (HOD)',
       createdAt: '2026-11-01T09:00:00Z',
     },
     {
@@ -1399,14 +1399,14 @@ export function createDemoDatabase(): PortalDatabase {
       audience: ['HOD', 'FACULTY', 'CLASS_ADVISOR', 'DEPT_ADMIN'] as const,
       priority: 'Important' as const,
       content: 'Course coordinators are requested to verify direct & indirect attainment entries inside the NBA module and export signed PDF reports before the departmental audit.',
-      issuedBy: 'Dr. R. Prabakaran (HOD)',
+      issuedBy: 'Dr. V.Prabakaran (HOD)',
       createdAt: '2026-10-29T14:00:00Z',
     },
   ] as PortalDatabase['circulars'];
 
   const auditLogs = [
     {
-      id: 'AUD-101', timestamp: '2026-11-04T10:15:00Z', userName: 'Dr. R. Prabakaran', userRole: 'HOD' as const,
+      id: 'AUD-101', timestamp: '2026-11-04T10:15:00Z', userName: 'Dr. V.Prabakaran', userRole: 'HOD' as const,
       module: 'Circulars', action: 'Published Circular', details: 'Issued IAT-II schedule circular for Odd Semester 2026-27',
     },
     {

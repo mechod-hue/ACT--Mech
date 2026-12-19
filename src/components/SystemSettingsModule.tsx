@@ -1,12 +1,23 @@
 import React from 'react';
-import { Download, RotateCcw, Upload } from 'lucide-react';
+import { Cloud, Download, RefreshCw, RotateCcw, Upload } from 'lucide-react';
 import { usePortal } from '../context/PortalContext';
 import { downloadJsonBackup } from '../utils/storage';
 import { ROLE_META } from '../utils/permissions';
 import { BTN_DANGER, BTN_PRIMARY, BTN_SECONDARY, PageHeader } from './shared/UIComponents';
 
 export function SystemSettingsModule() {
-  const { db, currentUser, restoreDatabaseJson, resetDemoData, showToast } = usePortal();
+  const {
+    db,
+    currentUser,
+    storageMode,
+    cloudLoading,
+    cloudSeededDemo,
+    refreshFromCloud,
+    seedDemoToCloud,
+    restoreDatabaseJson,
+    resetDemoData,
+    showToast,
+  } = usePortal();
   const roleMeta = ROLE_META[currentUser!.role];
 
   const handleRestore = async (file: File) => {
@@ -18,9 +29,51 @@ export function SystemSettingsModule() {
   return (
     <div className="space-y-6">
       <PageHeader
-        title="Activity Audit Logs, Backup & System Settings"
-        subtitle="Inspect user activity trails, export complete JSON backups, restore snapshots, or reset demonstration data."
+        title="Cloud Sync, Audit Logs & Backup"
+        subtitle="Manage Firebase Cloud Firestore synchronization, inspect user activity trails, export JSON backups, or restore snapshots."
       />
+
+      {/* Firebase Cloud Firestore Status Card */}
+      <div className="bg-white border border-[#E2E6ED] rounded-lg p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+        <div className="space-y-1">
+          <div className="flex items-center gap-2 text-sm font-bold text-[#0B1F3A]">
+            <Cloud className="w-4 h-4 text-[#8C6A1D]" />
+            <span>{storageMode === 'firebase' ? 'Connected to Firebase Cloud Firestore' : 'Running in Local Browser Preview'}</span>
+          </div>
+          <p className="text-xs text-slate-600">
+            {storageMode === 'firebase'
+              ? `Signed in with Google (${currentUser?.email}) · Dataset: ${db.meta.datasetLabel}${cloudSeededDemo ? ' (demo seed loaded)' : ''}.`
+              : 'Sign out and click “Sign in with Google” on the login screen to persist records across devices in Cloud Firestore.'}
+          </p>
+        </div>
+        {storageMode === 'firebase' && (
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={cloudLoading}
+              onClick={() => void refreshFromCloud()}
+              className={BTN_SECONDARY}
+            >
+              <RefreshCw className="w-4 h-4" />
+              Refresh from Cloud
+            </button>
+            {currentUser?.role === 'HOD' && !cloudSeededDemo && (
+              <button
+                type="button"
+                disabled={cloudLoading}
+                onClick={() => {
+                  if (window.confirm('Seed clearly labeled DEMO DATA into Cloud Firestore? This runs once and can be managed from the portal afterward.')) {
+                    void seedDemoToCloud();
+                  }
+                }}
+                className={BTN_PRIMARY}
+              >
+                Seed Demo Data to Cloud
+              </button>
+            )}
+          </div>
+        )}
+      </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
         <div className="bg-white border border-[#E2E6ED] rounded-lg p-5 space-y-3">
@@ -37,7 +90,7 @@ export function SystemSettingsModule() {
         <div className="bg-white border border-[#E2E6ED] rounded-lg p-5 space-y-3">
           <h2 className="text-base font-bold text-[#0B1F3A]">Restore Snapshot</h2>
           <p className="text-xs text-slate-600">
-            Restore a previously exported ACT Mechanical LMS JSON backup into local browser storage.
+            Restore a previously exported ACT Mechanical LMS JSON backup into your active workspace.
           </p>
           <label className={`${BTN_SECONDARY} inline-flex`}>
             <Upload className="w-4 h-4" />
@@ -55,19 +108,19 @@ export function SystemSettingsModule() {
         </div>
 
         <div className="bg-white border border-[#E2E6ED] rounded-lg p-5 space-y-3">
-          <h2 className="text-base font-bold text-[#0B1F3A]">Reset DEMO DATA</h2>
+          <h2 className="text-base font-bold text-[#0B1F3A]">Reset Local DEMO DATA</h2>
           <p className="text-xs text-slate-600">
-            Current mode: <strong>{db.meta.datasetLabel}</strong> (localStorage). Resetting restores the clean initial seed records.
+            Current mode: <strong>{storageMode === 'firebase' ? 'Cloud Firestore' : 'localStorage'}</strong>. Resetting refreshes the local demonstration cache.
           </p>
           <button
             type="button"
             onClick={() => {
-              if (window.confirm('Reset all local records back to fresh DEMO DATA?')) resetDemoData();
+              if (window.confirm('Reset local records back to fresh DEMO DATA?')) resetDemoData();
             }}
             className={BTN_DANGER}
           >
             <RotateCcw className="w-4 h-4" />
-            Reset to Demo Data
+            Reset Local Demo
           </button>
         </div>
       </div>

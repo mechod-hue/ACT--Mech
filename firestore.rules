@@ -1,0 +1,314 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Default-deny global safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ─── Primitive Helpers ─────────────────────────────────────────────────
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isBootstrappedHod() {
+      return isVerified() && (
+        request.auth.token.email == 'mechod@act.edu.in' ||
+        request.auth.token.email == 'prabakaran1987mech@gmail.com'
+      );
+    }
+
+    function hasUserDoc() {
+      return isSignedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function myRole() {
+      return isBootstrappedHod()
+        ? 'HOD'
+        : (hasUserDoc() ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role : 'NONE');
+    }
+
+    function myRegNo() {
+      return hasUserDoc() ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data.linkedRegisterNumber : '';
+    }
+
+    function isHod() {
+      return isBootstrappedHod() || (isVerified() && myRole() == 'HOD');
+    }
+
+    function isDeptAdmin() {
+      return isHod() || (isVerified() && myRole() == 'DEPT_ADMIN');
+    }
+
+    function isFacultyLike() {
+      return isHod() || (isVerified() && (myRole() == 'FACULTY' || myRole() == 'CLASS_ADVISOR'));
+    }
+
+    function isMentorRole() {
+      return isHod() || (isVerified() && myRole() == 'CLASS_ADVISOR');
+    }
+
+    function isPlacementRole() {
+      return isHod() || (isVerified() && myRole() == 'PLACEMENT_COORDINATOR');
+    }
+
+    function isStaff() {
+      return isDeptAdmin() || isFacultyLike() || isPlacementRole();
+    }
+
+    function isValidRole(r) {
+      return r in ['HOD', 'DEPT_ADMIN', 'FACULTY', 'CLASS_ADVISOR', 'STUDENT', 'PLACEMENT_COORDINATOR'];
+    }
+
+    function isValidUserProfile(d) {
+      return d.keys().hasAll(['uid', 'email', 'name', 'role', 'active', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['uid', 'email', 'name', 'role', 'designation', 'avatarUrl', 'linkedFacultyId', 'linkedRegisterNumber', 'active', 'createdAt', 'updatedAt'])
+        && d.uid is string && d.uid.size() >= 1 && d.uid.size() <= 128
+        && d.email is string && d.email.size() >= 3 && d.email.size() <= 180
+        && d.name is string && d.name.size() >= 1 && d.name.size() <= 120
+        && isValidRole(d.role)
+        && d.active is bool
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidStudent(d) {
+      return d.keys().hasAll(['registerNumber', 'name', 'gender', 'batchId', 'regulation', 'yearOfStudy', 'semester', 'section', 'updatedAt'])
+        && d.registerNumber is string && d.registerNumber.size() >= 3 && d.registerNumber.size() <= 40
+        && d.registerNumber.matches('^[a-zA-Z0-9_\\-]+$')
+        && d.name is string && d.name.size() >= 1 && d.name.size() <= 120
+        && d.gender in ['Male', 'Female', 'Other']
+        && d.batchId is string && d.batchId.size() <= 64
+        && d.regulation is string && d.regulation.size() <= 20
+        && d.yearOfStudy is int && d.yearOfStudy >= 1 && d.yearOfStudy <= 4
+        && d.semester is int && d.semester >= 1 && d.semester <= 8
+        && d.section is string && d.section.size() >= 1 && d.section.size() <= 10
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidFaculty(d) {
+      return d.keys().hasAll(['id', 'name', 'designation', 'role', 'updatedAt'])
+        && d.id is string && d.id.size() <= 64
+        && d.name is string && d.name.size() >= 1 && d.name.size() <= 120
+        && d.designation is string && d.designation.size() <= 120
+        && isValidRole(d.role)
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidRecord(d) {
+      return d.keys().hasAll(['id', 'updatedAt'])
+        && d.id is string && d.id.size() >= 1 && d.id.size() <= 128
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidAuditLog(d) {
+      return d.keys().hasAll(['id', 'userId', 'userName', 'userRole', 'module', 'action', 'timestamp'])
+        && d.keys().hasOnly(['id', 'userId', 'userName', 'userRole', 'module', 'action', 'details', 'timestamp'])
+        && d.id is string && d.id.size() <= 128
+        && d.userId == request.auth.uid
+        && d.userName is string && d.userName.size() <= 120
+        && isValidRole(d.userRole)
+        && d.module is string && d.module.size() <= 60
+        && d.action is string && d.action.size() <= 80
+        && d.timestamp == request.time;
+    }
+
+    function isValidPortalMeta(d) {
+      return d.keys().hasAll(['seededDemo', 'datasetLabel', 'updatedAt'])
+        && d.keys().hasOnly(['seededDemo', 'datasetLabel', 'updatedAt'])
+        && d.seededDemo is bool
+        && d.datasetLabel in ['DEMO DATA', 'INSTITUTIONAL']
+        && d.updatedAt == request.time;
+    }
+
+    // ─── /users/{userId} (PII & RBAC Role Source of Truth) ─────────────────
+    match /users/{userId} {
+      allow get: if isValidId(userId) && ((isSignedIn() && request.auth.uid == userId) || isDeptAdmin());
+      allow list: if isDeptAdmin();
+      allow create: if isValidId(userId) && isVerified() && isValidUserProfile(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isHod() ||
+          (request.auth.uid == userId
+            && incoming().uid == userId
+            && incoming().email == request.auth.token.email
+            && (
+              (isBootstrappedHod() && incoming().role == 'HOD') ||
+              (!isBootstrappedHod() && incoming().role == 'STUDENT')
+            ))
+        );
+      allow update: if isValidId(userId) && isVerified() && isValidUserProfile(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isHod() ||
+          (request.auth.uid == userId
+            && incoming().role == existing().role
+            && incoming().uid == existing().uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'designation', 'avatarUrl', 'updatedAt']))
+        );
+      allow delete: if isValidId(userId) && isHod();
+    }
+
+    // ─── /students/{registerNumber} ────────────────────────────────────────
+    match /students/{registerNumber} {
+      allow get: if isValidId(registerNumber) && (isStaff() || (isSignedIn() && myRegNo() == registerNumber));
+      allow list: if isStaff() || (isSignedIn() && existing().registerNumber == myRegNo());
+      allow create: if isValidId(registerNumber) && isDeptAdmin() && isValidStudent(incoming())
+        && incoming().registerNumber == registerNumber
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(registerNumber) && isValidStudent(incoming())
+        && incoming().registerNumber == existing().registerNumber
+        && incoming().updatedAt == request.time
+        && (isDeptAdmin() || isMentorRole());
+      allow delete: if isValidId(registerNumber) && isDeptAdmin();
+    }
+
+    // ─── /faculty/{facultyId} ──────────────────────────────────────────────
+    match /faculty/{facultyId} {
+      allow get: if isValidId(facultyId) && isStaff();
+      allow list: if isStaff();
+      allow create, update: if isValidId(facultyId) && isDeptAdmin() && isValidFaculty(incoming()) && incoming().updatedAt == request.time;
+      allow delete: if isValidId(facultyId) && isHod();
+    }
+
+    // ─── /academicYears, /batches, /courses ────────────────────────────────
+    match /academicYears/{yearId} {
+      allow get: if isValidId(yearId) && isStaff();
+      allow list: if isStaff();
+      allow create, update: if isValidId(yearId) && isDeptAdmin() && isValidRecord(incoming()) && incoming().updatedAt == request.time;
+      allow delete: if isValidId(yearId) && isHod();
+    }
+
+    match /batches/{batchId} {
+      allow get: if isValidId(batchId) && isStaff();
+      allow list: if isStaff();
+      allow create, update: if isValidId(batchId) && isDeptAdmin() && isValidRecord(incoming()) && incoming().updatedAt == request.time;
+      allow delete: if isValidId(batchId) && isHod();
+    }
+
+    match /courses/{courseCode} {
+      allow get: if isValidId(courseCode) && isSignedIn();
+      allow list: if isStaff() || (isSignedIn() && existing().id != '');
+      allow create, update: if isValidId(courseCode) && (isDeptAdmin() || isFacultyLike()) && isValidRecord(incoming()) && incoming().updatedAt == request.time;
+      allow delete: if isValidId(courseCode) && isHod();
+    }
+
+    // ─── /attendanceSessions/{sessionId} ───────────────────────────────────
+    match /attendanceSessions/{sessionId} {
+      allow get: if isValidId(sessionId) && isStaff();
+      allow list: if isStaff();
+      allow create, update: if isValidId(sessionId) && (isHod() || isFacultyLike()) && isValidRecord(incoming()) && incoming().updatedAt == request.time;
+      allow delete: if isValidId(sessionId) && isHod();
+    }
+
+    // ─── /marks/{markId} ───────────────────────────────────────────────────
+    match /marks/{markId} {
+      allow get: if isValidId(markId) && (isStaff() || (isSignedIn() && existing().registerNumber == myRegNo()));
+      allow list: if isStaff() || (isSignedIn() && existing().registerNumber == myRegNo());
+      allow create, update: if isValidId(markId) && (isHod() || isFacultyLike()) && isValidRecord(incoming()) && incoming().updatedAt == request.time;
+      allow delete: if isValidId(markId) && isHod();
+    }
+
+    // ─── /mentoring/{recordId} (Strictly Confidential) ─────────────────────
+    match /mentoring/{recordId} {
+      allow get: if isValidId(recordId) && isMentorRole();
+      allow list: if isMentorRole();
+      allow create, update: if isValidId(recordId) && isMentorRole() && isValidRecord(incoming()) && incoming().updatedAt == request.time;
+      allow delete: if isValidId(recordId) && isHod();
+    }
+
+    // ─── /nbaAttainment/{recordId} ─────────────────────────────────────────
+    match /nbaAttainment/{recordId} {
+      allow get: if isValidId(recordId) && isStaff();
+      allow list: if isStaff();
+      allow create, update: if isValidId(recordId) && (isHod() || isFacultyLike()) && isValidRecord(incoming()) && incoming().updatedAt == request.time;
+      allow delete: if isValidId(recordId) && isHod();
+    }
+
+    // ─── /placements & /internships ────────────────────────────────────────
+    match /placements/{recordId} {
+      allow get: if isValidId(recordId) && (isStaff() || (isSignedIn() && existing().registerNumber == myRegNo()));
+      allow list: if isStaff() || (isSignedIn() && existing().registerNumber == myRegNo());
+      allow create, update: if isValidId(recordId) && isPlacementRole() && isValidRecord(incoming()) && incoming().updatedAt == request.time;
+      allow delete: if isValidId(recordId) && isHod();
+    }
+
+    match /internships/{recordId} {
+      allow get: if isValidId(recordId) && (isStaff() || (isSignedIn() && existing().registerNumber == myRegNo()));
+      allow list: if isStaff() || (isSignedIn() && existing().registerNumber == myRegNo());
+      allow create, update: if isValidId(recordId) && isPlacementRole() && isValidRecord(incoming()) && incoming().updatedAt == request.time;
+      allow delete: if isValidId(recordId) && isHod();
+    }
+
+    // ─── /projects/{projectId} ─────────────────────────────────────────────
+    match /projects/{projectId} {
+      allow get: if isValidId(projectId) && isSignedIn();
+      allow list: if isStaff() || (isSignedIn() && existing().id != '');
+      allow create, update: if isValidId(projectId) && (isHod() || isFacultyLike()) && isValidRecord(incoming()) && incoming().updatedAt == request.time;
+      allow delete: if isValidId(projectId) && isHod();
+    }
+
+    // ─── /achievements/{achievementId} ─────────────────────────────────────
+    match /achievements/{achievementId} {
+      allow get: if isValidId(achievementId) && (isStaff() || (isSignedIn() && existing().registerNumber == myRegNo()));
+      allow list: if isStaff() || (isSignedIn() && existing().registerNumber == myRegNo());
+      allow create: if isValidId(achievementId) && isVerified() && isValidRecord(incoming()) && incoming().updatedAt == request.time
+        && (isStaff() || incoming().registerNumber == myRegNo());
+      allow update: if isValidId(achievementId) && isStaff() && isValidRecord(incoming()) && incoming().updatedAt == request.time;
+      allow delete: if isValidId(achievementId) && isDeptAdmin();
+    }
+
+    // ─── /documents/{documentId} ───────────────────────────────────────────
+    match /documents/{documentId} {
+      allow get: if isValidId(documentId) && (isStaff() || (isSignedIn() && existing().registerNumber == myRegNo()));
+      allow list: if isStaff() || (isSignedIn() && existing().registerNumber == myRegNo());
+      allow create: if isValidId(documentId) && isVerified() && isValidRecord(incoming()) && incoming().updatedAt == request.time
+        && (isStaff() || incoming().registerNumber == myRegNo());
+      allow update: if isValidId(documentId) && isDeptAdmin() && isValidRecord(incoming()) && incoming().updatedAt == request.time;
+      allow delete: if isValidId(documentId) && isDeptAdmin();
+    }
+
+    // ─── /circulars/{circularId} ───────────────────────────────────────────
+    match /circulars/{circularId} {
+      allow get: if isValidId(circularId) && isSignedIn();
+      allow list: if isStaff() || (isSignedIn() && existing().id != '');
+      allow create, update: if isValidId(circularId) && (isDeptAdmin() || isPlacementRole()) && isValidRecord(incoming()) && incoming().updatedAt == request.time;
+      allow delete: if isValidId(circularId) && (isDeptAdmin() || isPlacementRole());
+    }
+
+    // ─── /auditLogs/{logId} (Append-Only) ──────────────────────────────────
+    match /auditLogs/{logId} {
+      allow get: if isValidId(logId) && isDeptAdmin();
+      allow list: if isDeptAdmin();
+      allow create: if isValidId(logId) && isVerified() && isValidAuditLog(incoming());
+      allow update, delete: if false;
+    }
+
+    // ─── /portalMeta/{metaId} ──────────────────────────────────────────────
+    match /portalMeta/{metaId} {
+      allow get: if isValidId(metaId) && isSignedIn();
+      allow list: if isHod();
+      allow create, update: if isValidId(metaId) && isHod() && isValidPortalMeta(incoming());
+      allow delete: if false;
+    }
+  }
+}
